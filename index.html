@@ -1829,8 +1829,10 @@ function buildCharacters() {
 function buildSoundGrid() {
   const grid = document.getElementById('sound-grid');
 
-  // Shuffle all 20 sounds randomly
-  const shuffled = [...SOUNDS].sort(() => Math.random() - 0.5);
+  // Keep sounds grouped by category color and in their declared order.
+  const orderedSounds = CATEGORIES.flatMap(category =>
+    SOUNDS.filter(sound => sound.cat === category.id)
+  );
 
   // Category color lookup
   const catColor = {};
@@ -1842,7 +1844,7 @@ function buildSoundGrid() {
   row.style.justifyContent = 'center';
   row.style.gap = '5px';
 
-  shuffled.forEach(sound => {
+  orderedSounds.forEach(sound => {
     const col = catColor[sound.cat];
     const el = document.createElement('div');
     el.className = 'sound-icon';
