@@ -22,7 +22,7 @@ All sounds are synchronized to a shared **120 BPM grid** and follow the classic 
 - **Interactive Controls:** 
   - Click on a character to **Mute** them.
   - Long-press to activate **Solo** mode.
-  - Drag down to remove the sound assignment from a character.
+  - Drag an assigned accessory off a character to free it, or drag the character down.
   - Buttons for master volume, mute-all, and reset.
 - **Hybrid Audio Engine:** Runs entirely client-side in the browser via the Web Audio API (procedural synthesis), and can be customized with high-fidelity studio sample assets in the `sounds/` directory.
 - **Responsive & Accessible:** Works seamlessly across desktop computers, tablets, and smartphones.

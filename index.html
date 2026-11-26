@@ -1800,6 +1800,7 @@ const ACCESSORY_SVG = {
 function renderAccessory(charId, soundId) {
   const acc = document.getElementById(`acc-${charId}`);
   if (!acc) return;
+  acc.style.cursor = soundId ? 'grab' : '';
   if (!soundId) { acc.innerHTML = ''; return; }
   const sound = SOUNDS.find(s => s.id === soundId);
   if (!sound) { acc.innerHTML = ''; return; }
@@ -1864,8 +1865,9 @@ function buildSoundGrid() {
 // ----------------------------------------------------------------
 // DRAG & DROP
 // ----------------------------------------------------------------
-let dragging = null; // { soundId, startX, startY, ghostEl }
+let dragging = null; // { soundId, startX, startY, originCharId, moved }
 let longPressTimer = null;
+let suppressCharClickUntil = 0;
 
 function setupIconInteraction(el, sound) {
   // Mouse drag
@@ -1884,7 +1886,7 @@ function setupIconInteraction(el, sound) {
 }
 
 function startDrag(sound, x, y, srcEl) {
-  dragging = { soundId: sound.id, srcEl };
+  dragging = { soundId: sound.id, srcEl, startX: x, startY: y, originCharId: null, moved: false };
   const ghost = document.getElementById('drag-ghost');
   ghost.textContent = sound.emoji;
   ghost.style.fontSize = '2.4rem';
@@ -1903,12 +1905,23 @@ function moveDragGhost(x, y) {
   ghost.style.top  = (y - 24) + 'px';
 }
 
-function onDragMove(e) { moveDragGhost(e.clientX, e.clientY); updateDropHighlight(e.clientX, e.clientY); }
+function onDragMove(e) {
+  trackDragMovement(e.clientX, e.clientY);
+  moveDragGhost(e.clientX, e.clientY);
+  updateDropHighlight(e.clientX, e.clientY);
+}
 function onTouchMove(e) {
   const t = e.touches[0];
+  trackDragMovement(t.clientX, t.clientY);
   moveDragGhost(t.clientX, t.clientY);
   updateDropHighlight(t.clientX, t.clientY);
   e.preventDefault();
+}
+
+function trackDragMovement(x, y) {
+  if (dragging && Math.hypot(x - dragging.startX, y - dragging.startY) > 8) {
+    dragging.moved = true;
+  }
 }
 
 function onDragEnd(e)  { endDrag(e.clientX, e.clientY); }
@@ -1926,16 +1939,32 @@ function endDrag(x, y) {
   highlightDropZones(false);
 
   if (!dragging) return;
-  const soundId = dragging.soundId;
+  const { soundId, originCharId, startX, startY, moved } = dragging;
   dragging = null;
+  if (moved || Math.hypot(x - startX, y - startY) > 8) {
+    suppressCharClickUntil = Date.now() + 500;
+  }
 
   // Find char under cursor
   const charWrap = findCharAt(x, y);
   if (charWrap) {
     const charId = parseInt(charWrap.dataset.charid);
-    assignSound(charId, soundId);
+    if (charId !== originCharId) assignSound(charId, soundId);
     charWrap.classList.remove('drag-over');
+  } else if (originCharId !== null && (moved || Math.hypot(x - startX, y - startY) > 8)) {
+    removeSound(originCharId);
+    showToast(`${CHAR_DEFS[originCharId].name} ist frei 🎉`);
   }
+}
+
+function startAccessoryDrag(e, charId, x, y) {
+  if (!e.target.closest(`#acc-${charId}`)) return;
+  const soundId = state.assignments[charId];
+  const sound = SOUNDS.find(item => item.id === soundId);
+  if (!sound) return;
+  startDrag(sound, x, y, e.target);
+  dragging.originCharId = charId;
+  e.preventDefault();
 }
 
 function findCharAt(x, y) {
@@ -1963,10 +1992,17 @@ function highlightDropZones(on) {
 // CHARACTER INTERACTION
 // ----------------------------------------------------------------
 function setupCharInteraction(el, charId) {
+  // Drag the assigned accessory to move it to another character or remove it.
+  el.addEventListener('mousedown', e => startAccessoryDrag(e, charId, e.clientX, e.clientY));
+  el.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    startAccessoryDrag(e, charId, t.clientX, t.clientY);
+  }, { passive: false });
+
   // Click = toggle mute
   el.addEventListener('click', e => {
     e.stopPropagation();
-    if (dragging) return;
+    if (dragging || Date.now() < suppressCharClickUntil) return;
     if (!state.assignments[charId]) return;
     toggleMute(charId);
   });
@@ -1974,6 +2010,7 @@ function setupCharInteraction(el, charId) {
   // Drag char down = remove sound
   let dragStartY = null;
   el.addEventListener('mousedown', e => {
+    if (e.target.closest(`#acc-${charId}`)) return;
     dragStartY = e.clientY;
     const onMU = e2 => {
       if (Math.abs(e2.clientY - dragStartY) > 50 && state.assignments[charId]) {
