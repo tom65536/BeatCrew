@@ -528,13 +528,79 @@ class AudioEngine {
   }
 
   // Stop currently playing sample node for a specific character slot
-  _stopSlotSample(charId) {
-    if (this.activeSourceNodes[charId]) {
-      try {
-        this.activeSourceNodes[charId].stop();
-        this.activeSourceNodes[charId].disconnect();
-      } catch (e) {}
-      delete this.activeSourceNodes[charId];
+  _stopSlotSample(charId, when = 0) {
+    const src = this.activeSourceNodes[charId];
+    if (!src) return;
+    delete this.activeSourceNodes[charId];
+    try {
+      if (when > this.ctx.currentTime) {
+        src.stop(when);
+      } else {
+        src.stop();
+        src.disconnect();
+      }
+    } catch (e) {}
+  }
+
+  // Immediately start or sync a slot's sample to the current musical loop position
+  syncSlotImmediate(charId) {
+    if (!this.playing || !this.transport || !this._isAudible(charId)) return;
+    const soundId = this.activeSlots[charId];
+    if (!soundId) return;
+    const sound = SOUNDS.find(s => s.id === soundId);
+    const buf = sound && this.sampleBuffers[sound.id];
+    if (!buf) return;
+
+    const durInBeats = buf.duration / SPB;
+    const isFourBarLoop = durInBeats > 6.0;
+    const loopDur = (isFourBarLoop ? 4 * BEATS : BEATS) * SPB;
+
+    const tNow = this.ctx.currentTime + 0.02;
+    const elapsed = Math.max(0, tNow - this.transport.startTime);
+    const offset = elapsed % loopDur;
+    const remaining = loopDur - offset;
+
+    this._stopSlotSample(charId);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+
+    const g = this.ctx.createGain();
+    src.connect(g);
+    g.connect(this.dryBus);
+
+    // If very close to the next loop boundary, start cleanly from 0 at that boundary
+    if (remaining < 0.08) {
+      const nextBoundary = this.transport.startTime + Math.ceil(elapsed / loopDur) * loopDur;
+      g.gain.setValueAtTime(0.85, nextBoundary);
+      src.start(nextBoundary, 0);
+    } else if (offset < buf.duration - 0.02) {
+      g.gain.setValueAtTime(0.001, tNow);
+      g.gain.linearRampToValueAtTime(0.85, tNow + 0.015);
+      src.start(tNow, offset);
+    } else {
+      return;
+    }
+
+    this.activeSourceNodes[charId] = src;
+    src.onended = () => {
+      try { src.disconnect(); } catch (e) {}
+      if (this.activeSourceNodes[charId] === src) {
+        delete this.activeSourceNodes[charId];
+      }
+    };
+  }
+
+  // Immediately reconcile all active slots with current mute/solo state
+  syncAllSlotsImmediate() {
+    if (!this.playing) return;
+    for (const charIdStr of Object.keys(this.activeSlots)) {
+      const charId = parseInt(charIdStr);
+      if (!this._isAudible(charId)) {
+        this._stopSlotSample(charId);
+      } else if (!this.activeSourceNodes[charId]) {
+        this.syncSlotImmediate(charId);
+      }
     }
   }
 
@@ -556,8 +622,8 @@ class AudioEngine {
       if (beat !== 0) return;
     }
 
-    // Stop any previous instance on this character slot so samples never overlap
-    this._stopSlotSample(charId);
+    // Stop any previous instance cleanly at the exact boundary time t
+    this._stopSlotSample(charId, t);
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
@@ -572,6 +638,7 @@ class AudioEngine {
     this.activeSourceNodes[charId] = src;
 
     src.onended = () => {
+      try { src.disconnect(); } catch (e) {}
       if (this.activeSourceNodes[charId] === src) {
         delete this.activeSourceNodes[charId];
       }
@@ -682,7 +749,7 @@ class AudioEngine {
     if (this.playing) return;
     this.playing = true;
     const now = this.ctx.currentTime + 0.05;
-    this.transport = { nextBeatTime: now, beat: 0, bar: 0 };
+    this.transport = { startTime: now, nextBeatTime: now, beat: 0, bar: 0 };
     this.master.gain.cancelScheduledValues(0);
     this.master.gain.setTargetAtTime(0.82, this.ctx.currentTime, 0.3);
     this._schedule();
@@ -2047,18 +2114,26 @@ function assignSound(charId, soundId) {
   // Replace existing
   const old = state.assignments[charId];
   if (old && old !== soundId) {
+    engine._stopSlotSample(charId);
     markIconAssigned(old, false);
   }
   state.assignments[charId] = soundId;
   engine.activeSlots[charId] = soundId;
 
-  // Immediately ensure sample is loading or loaded in background
+  // Immediately ensure sample is loading or loaded in background, then sync if playing
   const soundObj = SOUNDS.find(item => item.id === soundId);
   if (soundObj) {
-    if (engine.initialized) {
-      engine.loadSample(soundObj);
+    if (engine.sampleBuffers[soundId]) {
+      engine.syncSlotImmediate(charId);
     } else {
-      engine.init().then(() => engine.loadSample(soundObj));
+      const loadP = engine.initialized
+        ? engine.loadSample(soundObj)
+        : engine.init().then(() => engine.loadSample(soundObj));
+      loadP.then(() => {
+        if (engine.playing && engine.activeSlots[charId] === soundId && !engine.activeSourceNodes[charId]) {
+          engine.syncSlotImmediate(charId);
+        }
+      });
     }
   }
 
@@ -2106,9 +2181,11 @@ function toggleMute(charId) {
   if (state.muted.has(charId)) {
     state.muted.delete(charId);
     engine.mutedChars.delete(charId);
+    engine.syncSlotImmediate(charId);
   } else {
     state.muted.add(charId);
     engine.mutedChars.add(charId);
+    engine._stopSlotSample(charId);
   }
   updateCharMuteVisual(charId);
   saveState();
@@ -2124,6 +2201,7 @@ function activateSolo(charId) {
   if (state.soloChar === charId) { deactivateSolo(); return; }
   state.soloChar     = charId;
   engine.soloChar    = charId;
+  engine.syncAllSlotsImmediate();
   document.querySelectorAll('.char-wrap').forEach(w => {
     const cid = parseInt(w.dataset.charid);
     w.classList.remove('solo-active', 'solo-dimmed');
@@ -2136,6 +2214,7 @@ function activateSolo(charId) {
 function deactivateSolo() {
   state.soloChar  = null;
   engine.soloChar = null;
+  engine.syncAllSlotsImmediate();
   document.querySelectorAll('.char-wrap').forEach(w => {
     w.classList.remove('solo-active', 'solo-dimmed');
   });
